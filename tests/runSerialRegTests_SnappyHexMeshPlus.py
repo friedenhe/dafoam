@@ -1,5 +1,18 @@
 #!/usr/bin/env python
-"""Mesh a wing with a blunt trailing edge and a symmetry plane on four ranks, and check the prism layers and the quality."""
+"""
+Mesh a wing with a blunt trailing edge and a symmetry plane on four ranks, and check the prism layers and the quality.
+
+Run this test from the tests folder, with the DAFoam environment loaded:
+    ./Allrun runSerialRegTests_SnappyHexMeshPlus
+
+The case is also an example of how to use snappyHexMeshPlus:
+    1. Put the closed surface in constant/triSurface. With a symmetry plane, the surface must cross the plane.
+    2. Set up system/snappyHexMeshDict as for snappyHexMesh, with addLayers true and mergePatchFaces false.
+    3. Add two sections to it. wallLayers sets the prism layers: give two of firstLayerThickness, growthRatio and
+       layers, and the third is calculated. thinEdgeCapture (optional) refines thin edges, such as trailing edges.
+       The comments in reg_test_files-main/SnappyHexMeshPlus/system/snappyHexMeshDict explain how to set the options.
+    4. Run the commands listed below, from surfaceFeatureExtract to checkMesh.
+"""
 
 import math
 import os
