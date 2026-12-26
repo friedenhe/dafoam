@@ -32,6 +32,7 @@ Note
 
 #include "thinEdgeCapture.H"
 #include "triSurface.H"
+#include "triSurfaceSearch.H"
 #include "IStringStream.H"
 #include "Map.H"
 #include "unitConversion.H"
@@ -52,6 +53,7 @@ void addThinEdgeCapture(
     const scalar maxWidth = captureDict.getOrDefault<scalar>("maxCapWidth", GREAT);
     const scalar distanceCells = captureDict.getOrDefault<scalar>("distanceCells", 2);
     const label maxLevel = captureDict.getOrDefault<label>("maxLevel", 14);
+    const label intersectionLevel = captureDict.getOrDefault<label>("intersectionLevel", -1);
     const wordList selected(captureDict.getOrDefault<wordList>("surfaces", wordList()));
 
     Info << nl << "Thin-edge capture (background cell " << level0Size << ")" << endl;
@@ -70,10 +72,13 @@ void addThinEdgeCapture(
         files.append(e.dict().getOrDefault<fileName>("file", fileName(e.keyword())));
     }
 
+    PtrList<triSurface> surfaces(names.size());
+    forAll(names, s) surfaces.set(s, new triSurface(mesh.time().globalPath() / "constant" / "triSurface" / files[s]));
+
     label nCaps = 0;
     forAll(names, s)
     {
-        const triSurface surf(mesh.time().globalPath() / "constant" / "triSurface" / files[s]);
+        const triSurface& surf = surfaces[s];
         const edgeList& edges = surf.edges();
         const labelListList& edgeFaces = surf.edgeFaces();
         const vectorField& normals = surf.faceNormals();
@@ -141,30 +146,24 @@ void addThinEdgeCapture(
             const scalar length = 0.5 * perimeter[g];
             if (length < minAspect * width || width > maxWidth)
                 continue;
-            const label level = max(label(0), label(std::ceil(std::log2(capCells * level0Size / width) - std::log2(1.07))));
-            // A sliver that even maxLevel cannot resolve is a surface artefact, not a thin edge.
-            if (level > maxLevel)
-            {
-                Info << "    " << names[s] << ": skipped cap width " << width << " length " << length
-                     << " (needs level " << level << " > maxLevel " << maxLevel << ")" << endl;
+            // A speck of the surface is not a thin edge.
+            if (length < minAspect * level0Size / pow(2.0, maxLevel))
                 continue;
-            }
+            // An edge that is too thin for maxLevel still gets the finest cells.
+            const label level = min(maxLevel, max(label(0), label(std::ceil(std::log2(capCells * level0Size / width) - std::log2(1.07)))));
             levelOfGroup[g] = level;
             capsByLevel(level).append(g);
             Info << "    " << names[s] << ": cap width " << width << " length " << length
                  << " -> level " << level << " (" << width / (level0Size / pow(2.0, level)) << " cells across)" << endl;
         }
 
-        forAllConstIters(capsByLevel, iter)
-        {
-            const label level = iter.key();
-            boolList include(surf.size(), false);
-            forAll(surf, f) include[f] = levelOfGroup[group[f]] == level;
-            const word capName("thinEdge" + Foam::name(level) + "_" + names[s]);
+        // Refine around a cap or knife edge, given as a surface.
+        auto refineAround = [&](const triSurface& cap, const label level, const word& prefix) {
+            const word capName(prefix + Foam::name(level) + "_" + names[s]);
             const fileName capFile(capName + ".stl");
             // Every rank derives the same cap; one writes it before any reads it.
             if (Pstream::master())
-                surf.subsetMesh(include).write(mesh.time().globalPath() / "constant" / "triSurface" / capFile);
+                cap.write(mesh.time().globalPath() / "constant" / "triSurface" / capFile);
             Pstream::barrier(UPstream::worldComm);
 
             geometryDict.add(capName, dictionary(IStringStream("type triSurfaceMesh; file \"" + capFile + "\";")()));
@@ -173,6 +172,76 @@ void addThinEdgeCapture(
                 capName,
                 dictionary(IStringStream("mode distance; levels ((" + Foam::name(distance) + " " + Foam::name(level) + "));")()));
             ++nCaps;
+        };
+        forAllConstIters(capsByLevel, iter)
+        {
+            boolList include(surf.size(), false);
+            forAll(surf, f) include[f] = levelOfGroup[group[f]] == iter.key();
+            refineAround(surf.subsetMesh(include), iter.key(), "thinEdge");
+        }
+
+        // Knife edges, where the two sides meet at less than 30 degrees without
+        // a cap. No level resolves them, so an even maxLevel along the edge
+        // avoids changes of the cell size there. Group connected edges to
+        // ignore short artefacts.
+        labelList chain(identity(points.size()));
+        auto root = [&](label p) {
+            while (chain[p] != p)
+                p = chain[p];
+            return p;
+        };
+        DynamicList<label> knife;
+        forAll(edges, e) if (edgeFaces[e].size() == 2 && (normals[edgeFaces[e][0]] & normals[edgeFaces[e][1]]) < -0.87)
+        {
+            knife.append(e);
+            chain[root(edges[e][0])] = root(edges[e][1]);
+        }
+        scalarField total(points.size(), Zero);
+        for (label e : knife)
+            total[root(edges[e][0])] += edges[e].mag(points);
+        const scalar finest = level0Size / pow(2.0, maxLevel);
+        // The surface format needs triangles, so give each edge a sliver.
+        auto refineEdges = [&](const labelUList& lines, const label level, const word& prefix) {
+            if (lines.empty())
+                return;
+            DynamicList<labelledTri> slivers;
+            DynamicList<point> corners;
+            scalar length = 0;
+            for (label e : lines)
+            {
+                const point a(points[edges[e][0]]), b(points[edges[e][1]]);
+                const vector out(normalised(normals[edgeFaces[e][0]] ^ (b - a)));
+                slivers.append(labelledTri(corners.size(), corners.size() + 1, corners.size() + 2, 0));
+                corners.append(a);
+                corners.append(b);
+                corners.append(0.5 * (a + b) + 0.01 * finest * out);
+                length += mag(b - a);
+            }
+            Info << "    " << names[s] << ": " << prefix << " length " << length << " -> level " << level << endl;
+            refineAround(triSurface(slivers, pointField(corners)), level, prefix);
+        };
+        DynamicList<label> lines;
+        for (label e : knife)
+            if (total[root(edges[e][0])] > minAspect * finest)
+                lines.append(e);
+        refineEdges(lines, maxLevel, "knifeEdge");
+
+        // Intersection lines, where an open edge of this surface lies on
+        // another one. The open edges on a symmetry plane do not.
+        if (intersectionLevel >= 0)
+        {
+            lines.clear();
+            forAll(edges, e) if (edgeFaces[e].size() == 1) lines.append(e);
+            pointField middles(lines.size());
+            forAll(lines, i) middles[i] = edges[lines[i]].centre(points);
+            boolList shared(lines.size(), false);
+            forAll(surfaces, other) if (other != s && lines.size())
+            {
+                List<pointIndexHit> hits;
+                triSurfaceSearch(surfaces[other]).findNearest(middles, scalarField(lines.size(), sqr(0.1 * finest)), hits);
+                forAll(hits, i) if (hits[i].hit()) shared[i] = true;
+            }
+            refineEdges(labelList(UIndirectList<label>(lines, findIndices(shared, true))), intersectionLevel, "intersection");
         }
     }
     Info << "Thin-edge capture added " << nCaps << " refinement surfaces" << nl << endl;

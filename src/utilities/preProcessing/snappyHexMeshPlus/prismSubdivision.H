@@ -25,28 +25,27 @@ License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
 
 Function
-    subdividePrisms
+    cutLayers, writeLayers
 
 Description
-    Split one seed layer into 2 to 64 layers, including wall-edge and
-    wall-point contacts where possible. Set targetLayers and growthRatio
-    in prismSubdivision. Negative or omitted firstLayerThickness selects
-    automatic sizing. A positive override is in metres.
+    Cut one thick prism per wall face into n thinner ones, from the first
+    height outwards by a constant growth ratio in each stack.
 
 \*---------------------------------------------------------------------------*/
 
 #ifndef prismSubdivision_H
 #define prismSubdivision_H
 
-#include "prismQuality.H"
-#include "layerParameters.H"
+#include "fvMesh.H"
 
 namespace Foam
 {
-// Estimate the first height before extrusion from local refinement and patch settings.
-scalar estimateFirstLayer(const fvMesh&, const layerParameters&, const labelList& levels, scalar baseSize, const prismLimits&);
+// Cut a seed that covers all given patches into n layers. core holds the
+// opposite end of the rail at each wall point, or -1. origin returns the cell
+// of the seed that each new cell comes from.
+autoPtr<fvMesh> cutLayers(const fvMesh& seed, const labelList& core, const labelList& patches, label n, scalar first, scalar maxGrowth, labelList& origin);
 
-// Replace the seed mesh with the validated wall-contact subdivision.
-void subdividePrisms(autoPtr<fvMesh>&, const layerParameters&, const dictionary& quality, prismLimits limits);
+// Report the coverage and the quality of the cut mesh and write it.
+void writeLayers(fvMesh& mesh, const labelList& patches, const labelList& origin, label n, const word& instance);
 }
 #endif

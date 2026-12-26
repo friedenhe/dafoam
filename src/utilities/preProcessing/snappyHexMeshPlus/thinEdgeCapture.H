@@ -38,12 +38,19 @@ Description
     P/2. A group is a cap when its length/width ratio reaches
     minAspectRatio and its width does not exceed maxCapWidth. Wing tips and
     other flat faces bounded by sharp edges are much less slender. A cap
-    that would need a level above maxLevel is skipped as a surface sliver.
+    that would need a level above maxLevel gets maxLevel, unless it is a speck.
 
     Each cap is written to constant/triSurface/thinEdge<level>_<surface>.stl,
     added to the geometry, and refined with a distance refinement region at
     the smallest level whose cell size gives capCells cells across the
     width (a 7% shortfall is accepted to avoid an extra level).
+
+    A knife edge, where two sides meet at less than 30 degrees without a cap,
+    is refined evenly at maxLevel (constant/triSurface/knifeEdge*.stl).
+
+    With intersectionLevel, the lines where two surfaces meet, such as a wing
+    root, are refined to that level too (constant/triSurface/intersection*.stl).
+    The surfaces must be trimmed at these lines.
 
     Case inputs (snappyHexMeshDict, top level)
     thinEdgeCapture
@@ -56,7 +63,9 @@ Description
         minAspectRatio  50;    // cap length / width
         maxCapWidth     1e15;  // optional upper bound on the width [m]
         distanceCells   2;     // refine within this many cap cells of it
-        maxLevel        14;    // highest level; caps needing more are skipped
+        maxLevel        14;    // highest level; thinner caps get this level
+        intersectionLevel 9;   // optional level of the intersection lines;
+                               // default: the level of the feature edges
     }
 
 Note

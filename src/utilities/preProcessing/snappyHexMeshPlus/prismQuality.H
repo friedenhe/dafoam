@@ -22,7 +22,7 @@ License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
 
 Description
-    Prism limits and mesh quality diagnostics.
+    Report of the mesh size and quality.
 
 SourceFiles
     prismQuality.C
@@ -36,40 +36,25 @@ SourceFiles
 
 namespace Foam
 {
-// Optional whole-mesh limits. Ratios are relative to the target wall distance.
-struct prismLimits
+// Faces that violate the quality targets of the final mesh.
+struct qualityCheck
 {
-    scalar volumeRatio = GREAT;
-    label faces = labelMax;
-    scalar minDistanceRatio = 0;
-    scalar maxDistanceRatio = GREAT;
-    scalar reference = 0;
-    label target = 0;
-    scalar growth = 1;
-    scalar firstLayerThickness = -1;
-    label maxBatchRetries = 8;
+    label inverted = 0, angle = 0, skewness = 0, ratio = 0; // number of bad faces
+    scalar maxAngle = 0, maxSkewness = 0, maxRatio = 0;
+    boolList cells; // cells of the bad faces
 
-    prismLimits() = default;
-    explicit prismLimits(const dictionary&);
-    // Count cells that exceed configured bounds, including inherited violations.
-    void report(const fvMesh&, const labelUList& walls, scalar peakRatio) const;
-    scalar minimum() const
+    // Targets: 80 degrees non-orthogonality, skewness 4, volume ratio 100.
+    explicit qualityCheck(const fvMesh&);
+
+    label bad() const
     {
-        return minDistanceRatio * reference;
+        return inverted + angle + skewness + ratio;
     }
-    scalar maximum() const
-    {
-        return maxDistanceRatio == GREAT ? GREAT : maxDistanceRatio * reference;
-    }
+    // Fewer inverted faces first, then fewer bad faces, then lower worst values.
+    bool better(const qualityCheck& other) const;
 };
 
-// Normal distance from the wall polygon to the owner centre.
-scalar wallDistance(const fvMesh&, label facei);
-
-// Mark the smaller cell across every excessive jump, including processor faces.
-boolList smallNeighbours(const fvMesh&, scalar limit);
-
 // Report the final geometry and topology. Full histograms are optional.
-scalar reportMeshStatistics(const fvMesh&, const char* stage, bool detailed = false, scalar ratioLimit = GREAT);
+void reportMeshStatistics(const fvMesh&, const char* stage, bool detailed = false);
 }
 #endif
